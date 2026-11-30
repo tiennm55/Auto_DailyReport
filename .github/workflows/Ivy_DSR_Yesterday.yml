@@ -5,8 +5,10 @@ on:
   workflow_run:
     workflows: ["Xử lý pivot ngày ở Share Point"]
     types: [completed]
-  # Lượt sáng: Power Automate gọi workflow_dispatch lúc 09:00 VN với mode = sang
-  # (không dùng cron của GitHub vì thường bị trễ vài tiếng).
+  # Lượt sáng: Power Automate gọi workflow_dispatch lúc 09:00 và 12:00 VN với mode = sang
+  # (không dùng cron của GitHub vì thường bị trễ vài tiếng). Lượt 12:00 lấy lại ngày hôm qua
+  # cho đủ dữ liệu của DSR ra thị trường muộn (máy chỉ đồng bộ khi DSR bắt đầu ngày mới),
+  # file Excel 12:00 thay file 09:00, file Parquet ghi đè cùng tên.
   workflow_dispatch:
     inputs:
       mode:
@@ -22,6 +24,9 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Checkout (lấy scripts/dsr_parquet.py)
+        uses: actions/checkout@v4
+
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
@@ -29,7 +34,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install playwright requests
+          pip install playwright requests pandas pyarrow openpyxl
           playwright install chromium
 
       - name: Run IvyCPG Scraper for 3 Branches
@@ -41,12 +46,17 @@ jobs:
           # Thư viện Documents của SharePoint (giống Extra_Pivot_SharePoint.yml)
           SHAREPOINT_DOMAIN: "88p264.sharepoint.com"
           OUT_FOLDER: "/C5-Insight/09_coverage"
+          # Bản Parquet (1 file / chi nhánh / ngày, tên không kèm giờ nên lượt sau ghi đè lượt trước)
+          OUT_PARQUET_FOLDER: "/C5-Insight/09_coverage_parquet"
+          OUT_GREENLINE_FOLDER: "/C5-Insight/09_coverage_greenline_parquet"
           RUN_MODE: ${{ github.event_name == 'schedule' && 'sang' || github.event_name == 'workflow_run' && 'toi' || github.event.inputs.mode || 'auto' }}
         run: |
           python - <<'PYCODE'
-          import os, re, time, requests
+          import os, re, sys, time, requests
           from datetime import datetime, timedelta
           from playwright.sync_api import sync_playwright
+          sys.path.insert(0, os.path.join(os.environ["GITHUB_WORKSPACE"], "scripts"))
+          from dsr_parquet import convert_xlsx_bytes
 
           # 1. Cấu hình chung
           TENANT_ID = os.environ["TENANT_ID"]
@@ -55,6 +65,8 @@ jobs:
           IVY_PASSWORD = os.environ["IVY_PASSWORD"].strip()
           SHAREPOINT_DOMAIN = os.environ["SHAREPOINT_DOMAIN"]
           OUT_FOLDER = os.environ["OUT_FOLDER"]
+          OUT_PARQUET_FOLDER = os.environ["OUT_PARQUET_FOLDER"]
+          OUT_GREENLINE_FOLDER = os.environ["OUT_GREENLINE_FOLDER"]
           RUN_MODE = os.environ.get("RUN_MODE", "auto")
           GRAPH_API = "https://graph.microsoft.com/v1.0"
 
@@ -177,6 +189,24 @@ jobs:
 
               return file_name, content
 
+          def upload_parquet(drive_id, headers, branch, content):
+              # Chuyển file Excel vừa tải sang Parquet rồi đẩy lên SharePoint.
+              # Lỗi ở bước này không làm hỏng file Excel đã lên.
+              try:
+                  visits_pq, green_pq, n = convert_xlsx_bytes(content, branch["code"], target_dt.date())
+              except Exception as e:
+                  print(f"⚠️ Không chuyển được sang Parquet ({branch['code']}): {e}")
+                  return
+              stem = f"{branch['code']}_{target_dt.strftime('%d%m%y')}"
+              for folder, name, data in ((OUT_PARQUET_FOLDER, f"{stem}.parquet", visits_pq),
+                                         (OUT_GREENLINE_FOLDER, f"{stem}_greenline.parquet", green_pq)):
+                  url = f"{GRAPH_API}/drives/{drive_id}/root:{folder}/{name}:/content?@microsoft.graph.conflictBehavior=replace"
+                  res = requests.put(url, headers=headers, data=data)
+                  if res.ok:
+                      print(f"✅ {name} -> {folder} OK" + (f" ({n} dòng cửa hàng)" if folder == OUT_PARQUET_FOLDER else ""))
+                  else:
+                      print(f"❌ {name} Upload Fail: {res.text}")
+
           # --- Main Execution ---
           try:
               token = get_access_token()
@@ -215,6 +245,7 @@ jobs:
 
                           if up_res.ok:
                               print(f"✅ {fname} -> SharePoint OK")
+                              upload_parquet(drive_id, headers, branch, fcontent)
                               # Lượt sáng: chỉ bỏ file tối hôm trước khi file mới đã lên thành công
                               if RUN_MODE == "sang":
                                   recycle_evening_files(drive_id, headers, branch, fname)
