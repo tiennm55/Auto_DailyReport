@@ -1,13 +1,11 @@
 """Chuyển file Excel "Daily Sales Report" (DSR Today) tải từ IvyCPG sang Parquet.
 
 File Excel của Ivy có mỗi DSR một sheet, dạng báo cáo (tiêu đề, ô gộp, dòng Total,
-bảng KPI tóm tắt). Script này lấy phần chi tiết từng cửa hàng và trả về 2 bảng:
+bảng KPI tóm tắt). Script này lấy phần chi tiết từng cửa hàng: 1 dòng / cửa hàng trong tuyến của DSR
+(cột cố định, dễ gộp nhiều ngày). Các cột "Green Line Offtake" (IGP...) được bỏ qua.
 
-- visits:    1 dòng / cửa hàng trong tuyến của DSR (cột cố định, dễ gộp nhiều ngày).
-- greenline: dạng dọc (Branch, Date, Seller, Store, GreenLine, Value) cho các cột
-             "Green Line Offtake" (IGP...), vì tên và số cột này đổi theo tháng / DSR.
-
-Dùng trong workflow:  from dsr_parquet import convert_xlsx_bytes
+Workflow gộp theo tháng: 09_coverage/yy_mm.parquet (xem month_file):
+mỗi lượt chạy thay các dòng của chi nhánh + ngày vừa tải bằng dữ liệu mới.
 Chạy tay để thử:      python scripts/dsr_parquet.py FILE.xlsx [OUT_DIR]
 """
 import io
@@ -66,16 +64,6 @@ VISITS_SCHEMA = pa.schema([
     ("StartTime", pa.string()),
     ("EndTime", pa.string()),
     ("DurSeconds", pa.int32()),
-])
-
-GREENLINE_SCHEMA = pa.schema([
-    ("Branch", pa.string()),
-    ("Date", pa.date32()),
-    ("SellerCode", pa.string()),
-    ("StoreCode", pa.string()),
-    ("GreenLine", pa.string()),
-    ("Value", pa.float64()),
-    ("ValueText", pa.string()),
 ])
 
 NUMERIC = {"SalesObj", "SalesAct", "LineObj", "LineActual", "QDGP_MTD", "DGP_P3M",
@@ -147,7 +135,7 @@ def _parse_sheet(ws, branch, file_date):
             header_idx = i
             break
     if header_idx is None:
-        return [], []
+        return []
     if seller_code is None:
         seller_code, seller_name = _split_seller(ws.title)
 
@@ -157,12 +145,8 @@ def _parse_sheet(ws, branch, file_date):
         if isinstance(c, str) and c.strip():
             col[c.strip()] = j
     store_col = col.get("Store Name")
-    # Các cột Green Line nằm giữa "New Q-DGP Today" và "Distance Diff (meter)"
-    gl_start = col.get("New Q-DGP Today", -1)
-    gl_end = col.get("Distance Diff (meter)", len(header))
-    greenline_cols = [(name, j) for name, j in col.items() if gl_start < j < gl_end]
 
-    visits, greens = [], []
+    visits = []
     for r in rows[header_idx + 1:]:
         first = next((c for c in r if not _blank(c)), None)
         if first is None:
@@ -187,34 +171,57 @@ def _parse_sheet(ws, branch, file_date):
                 rec[out_name] = None if _blank(v) else str(v).strip()
         rec["Visited"] = (rec.get("Seq") or 0) > 0
         visits.append(rec)
-        for gl_name, j in greenline_cols:
-            v = r[j] if j < len(r) else None
-            if _blank(v):
-                continue
-            greens.append({"Branch": branch, "Date": sheet_date, "SellerCode": seller_code,
-                           "StoreCode": store_code, "GreenLine": gl_name,
-                           "Value": _num(v), "ValueText": str(v).strip()})
-    return visits, greens
+    return visits
+
+
+def convert_xlsx_frames(content, branch, file_date=None):
+    """Trả về DataFrame visits đúng schema."""
+    wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+    visits = []
+    for ws in wb.worksheets:
+        visits.extend(_parse_sheet(ws, branch, file_date))
+    wb.close()
+    return pd.DataFrame(visits, columns=VISITS_SCHEMA.names)
+
+
+def _to_table(df, schema):
+    return pa.Table.from_pandas(df[schema.names], schema=schema, preserve_index=False)
+
+
+def to_parquet_bytes(df, schema):
+    buf = io.BytesIO()
+    pq.write_table(_to_table(df, schema), buf, compression="snappy")
+    return buf.getvalue()
 
 
 def convert_xlsx_bytes(content, branch, file_date=None):
-    """Trả về (visits_parquet_bytes, greenline_parquet_bytes, so_dong_visits)."""
-    wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
-    visits, greens = [], []
-    for ws in wb.worksheets:
-        v, g = _parse_sheet(ws, branch, file_date)
-        visits.extend(v)
-        greens.extend(g)
-    wb.close()
+    """Trả về (visits_parquet_bytes, so_dong)."""
+    v = convert_xlsx_frames(content, branch, file_date)
+    return to_parquet_bytes(v, VISITS_SCHEMA), len(v)
 
-    def to_bytes(records, schema):
-        df = pd.DataFrame(records, columns=schema.names)
-        table = pa.Table.from_pandas(df, schema=schema, preserve_index=False)
-        buf = io.BytesIO()
-        pq.write_table(table, buf, compression="snappy")
-        return buf.getvalue()
 
-    return to_bytes(visits, VISITS_SCHEMA), to_bytes(greens, GREENLINE_SCHEMA), len(visits)
+def merge_into(existing_bytes, new_df, schema, replaced_keys):
+    """Gộp vào file tổng: bỏ các dòng cũ có (Branch, Date) nằm trong replaced_keys,
+    thêm new_df, sắp xếp theo Date, Branch. existing_bytes = None nếu chưa có file."""
+    frames = []
+    if existing_bytes:
+        old = pq.read_table(io.BytesIO(existing_bytes)).to_pandas()
+        if len(old):
+            keys = list(zip(old["Branch"], pd.to_datetime(old["Date"]).dt.date))
+            keep = [k not in replaced_keys for k in keys]
+            frames.append(old[keep])
+    if len(new_df):
+        frames.append(new_df)
+    df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=schema.names)
+    if len(df):
+        df["Date"] = pd.to_datetime(df["Date"]).dt.date
+        df = df.sort_values(["Date", "Branch", "SellerCode"], kind="stable")
+    return to_parquet_bytes(df, schema), len(df)
+
+
+def month_file(d):
+    """date(2026,11,29) -> "26_11.parquet" (1 file gộp / tháng, nằm ngay trong 09_coverage)."""
+    return f"{d.strftime('%y_%m')}.parquet"
 
 
 def parse_file_name(name):
@@ -232,10 +239,8 @@ if __name__ == "__main__":
     name = os.path.basename(path)
     branch, d = parse_file_name(name)
     with open(path, "rb") as f:
-        vb, gb, n = convert_xlsx_bytes(f.read(), branch or "", d)
+        vb, n = convert_xlsx_bytes(f.read(), branch or "", d)
     stem = f"{branch}_{d.strftime('%d%m%y')}" if branch else os.path.splitext(name)[0]
     with open(os.path.join(out_dir, f"{stem}.parquet"), "wb") as f:
         f.write(vb)
-    with open(os.path.join(out_dir, f"{stem}_greenline.parquet"), "wb") as f:
-        f.write(gb)
     print(f"{name}: {n} dòng cửa hàng")
