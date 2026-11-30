@@ -7,7 +7,8 @@ bảng KPI tóm tắt). Script này lấy phần chi tiết từng cửa hàng v
 - greenline: dạng dọc (Branch, Date, Seller, Store, GreenLine, Value) cho các cột
              "Green Line Offtake" (IGP...), vì tên và số cột này đổi theo tháng / DSR.
 
-Dùng trong workflow:  from dsr_parquet import convert_xlsx_bytes
+Workflow gộp tất cả vào 2 file tổng (DSR_visits.parquet, DSR_greenline.parquet):
+mỗi lượt chạy thay các dòng của chi nhánh + ngày vừa tải bằng dữ liệu mới.
 Chạy tay để thử:      python scripts/dsr_parquet.py FILE.xlsx [OUT_DIR]
 """
 import io
@@ -197,8 +198,8 @@ def _parse_sheet(ws, branch, file_date):
     return visits, greens
 
 
-def convert_xlsx_bytes(content, branch, file_date=None):
-    """Trả về (visits_parquet_bytes, greenline_parquet_bytes, so_dong_visits)."""
+def convert_xlsx_frames(content, branch, file_date=None):
+    """Trả về (visits_df, greenline_df) đúng schema."""
     wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
     visits, greens = [], []
     for ws in wb.worksheets:
@@ -206,15 +207,43 @@ def convert_xlsx_bytes(content, branch, file_date=None):
         visits.extend(v)
         greens.extend(g)
     wb.close()
+    return (pd.DataFrame(visits, columns=VISITS_SCHEMA.names),
+            pd.DataFrame(greens, columns=GREENLINE_SCHEMA.names))
 
-    def to_bytes(records, schema):
-        df = pd.DataFrame(records, columns=schema.names)
-        table = pa.Table.from_pandas(df, schema=schema, preserve_index=False)
-        buf = io.BytesIO()
-        pq.write_table(table, buf, compression="snappy")
-        return buf.getvalue()
 
-    return to_bytes(visits, VISITS_SCHEMA), to_bytes(greens, GREENLINE_SCHEMA), len(visits)
+def _to_table(df, schema):
+    return pa.Table.from_pandas(df[schema.names], schema=schema, preserve_index=False)
+
+
+def to_parquet_bytes(df, schema):
+    buf = io.BytesIO()
+    pq.write_table(_to_table(df, schema), buf, compression="snappy")
+    return buf.getvalue()
+
+
+def convert_xlsx_bytes(content, branch, file_date=None):
+    """Trả về (visits_parquet_bytes, greenline_parquet_bytes, so_dong_visits)."""
+    v, g = convert_xlsx_frames(content, branch, file_date)
+    return to_parquet_bytes(v, VISITS_SCHEMA), to_parquet_bytes(g, GREENLINE_SCHEMA), len(v)
+
+
+def merge_into(existing_bytes, new_df, schema, replaced_keys):
+    """Gộp vào file tổng: bỏ các dòng cũ có (Branch, Date) nằm trong replaced_keys,
+    thêm new_df, sắp xếp theo Date, Branch. existing_bytes = None nếu chưa có file."""
+    frames = []
+    if existing_bytes:
+        old = pq.read_table(io.BytesIO(existing_bytes)).to_pandas()
+        if len(old):
+            keys = list(zip(old["Branch"], pd.to_datetime(old["Date"]).dt.date))
+            keep = [k not in replaced_keys for k in keys]
+            frames.append(old[keep])
+    if len(new_df):
+        frames.append(new_df)
+    df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=schema.names)
+    if len(df):
+        df["Date"] = pd.to_datetime(df["Date"]).dt.date
+        df = df.sort_values(["Date", "Branch", "SellerCode"], kind="stable")
+    return to_parquet_bytes(df, schema), len(df)
 
 
 def parse_file_name(name):
