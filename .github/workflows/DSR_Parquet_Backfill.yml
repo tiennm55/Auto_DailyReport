@@ -1,6 +1,7 @@
 name: Chuyển DSR Excel cũ sang Parquet
 
-# Chạy tay một lần (hoặc khi cần làm lại): đọc mọi file CODE_ddmmyy_*.xlsx trong 09_coverage,
+# Chạy tay một lần (hoặc khi cần làm lại): chuyển các file Excel còn nằm ở 09_coverage vào
+# 09_coverage/backup, rồi đọc mọi file CODE_ddmmyy_*.xlsx trong backup,
 # mỗi chi nhánh + ngày lấy file sửa gần nhất, gộp tất cả vào file Parquet tổng
 # DSR_visits.parquet. Để trống ngày = dựng lại toàn bộ file.
 on:
@@ -32,8 +33,9 @@ jobs:
           CLIENT_ID: ${{ secrets.CLIENT_ID }}
           CLIENT_SECRET: ${{ secrets.CLIENT_SECRET }}
           SHAREPOINT_DOMAIN: "88p264.sharepoint.com"
-          OUT_FOLDER: "/C5-Insight/09_coverage"
-          PARQUET_FOLDER: "/C5-Insight/09_coverage_tonghop"
+          OUT_FOLDER: "/C5-Insight/09_coverage/backup"
+          PARQUET_FOLDER: "/C5-Insight/09_coverage"
+          OLD_FOLDER: "/C5-Insight/09_coverage"
           FROM_DATE: ${{ github.event.inputs.from_date }}
         run: |
           python - <<'PYCODE'
@@ -52,6 +54,43 @@ jobs:
           headers = {"Authorization": f"Bearer {tok}"}
           site = requests.get(f"{GRAPH_API}/sites/{os.environ['SHAREPOINT_DOMAIN']}", headers=headers).json()
           drive_id = requests.get(f"{GRAPH_API}/sites/{site['id']}/drive", headers=headers).json()["id"]
+
+          def list_children(folder):
+              url = (f"{GRAPH_API}/drives/{drive_id}/root:{requests.utils.quote(folder)}:/children"
+                     "?$select=id,name,lastModifiedDateTime,file&$top=999")
+              items = []
+              while url:
+                  res = requests.get(url, headers=headers)
+                  if res.status_code == 404:
+                      return []
+                  res.raise_for_status()
+                  body = res.json()
+                  items.extend(body.get("value", []))
+                  url = body.get("@odata.nextLink")
+              return items
+
+          # 1. Chuyển Excel cũ ở 09_coverage vào 09_coverage/backup (chỉ di chuyển, không xoá)
+          backup = os.environ["OUT_FOLDER"]
+          parent_path, _, backup_name = backup.rpartition("/")
+          old_xlsx = [it for it in list_children(os.environ["OLD_FOLDER"])
+                      if "file" in it and it["name"].lower().endswith(".xlsx")]
+          if old_xlsx:
+              res = requests.get(f"{GRAPH_API}/drives/{drive_id}/root:{requests.utils.quote(backup)}", headers=headers)
+              if res.status_code == 404:
+                  parent = requests.get(f"{GRAPH_API}/drives/{drive_id}/root:{requests.utils.quote(parent_path)}", headers=headers).json()
+                  res = requests.post(f"{GRAPH_API}/drives/{drive_id}/items/{parent['id']}/children", headers=headers,
+                                      json={"name": backup_name, "folder": {}, "@microsoft.graph.conflictBehavior": "fail"})
+              res.raise_for_status()
+              backup_id = res.json()["id"]
+              moved = 0
+              for it in old_xlsx:
+                  r = requests.patch(f"{GRAPH_API}/drives/{drive_id}/items/{it['id']}?@microsoft.graph.conflictBehavior=replace",
+                                     headers=headers, json={"parentReference": {"id": backup_id}})
+                  if r.ok:
+                      moved += 1
+                  else:
+                      print(f"⚠️ Không chuyển được {it['name']}: {r.status_code} {r.text[:200]}")
+              print(f"📁 Đã chuyển {moved}/{len(old_xlsx)} file Excel vào {backup}")
 
           from_date = None
           if os.environ.get("FROM_DATE", "").strip():

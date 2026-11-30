@@ -47,11 +47,12 @@ jobs:
           CLIENT_ID: ${{ secrets.CLIENT_ID }}
           CLIENT_SECRET: ${{ secrets.CLIENT_SECRET }}
           IVY_PASSWORD: ${{ secrets.pass_word_ivy }}
-          # Thư viện Documents của SharePoint (giống Extra_Pivot_SharePoint.yml)
+          # Thư viện Documents của SharePoint (giống Extra_Pivot_SharePoint.yml).
+          # Excel tải về để làm backup; Power BI đọc DSR_visits.parquet ở 09_coverage.
           SHAREPOINT_DOMAIN: "88p264.sharepoint.com"
-          OUT_FOLDER: "/C5-Insight/09_coverage"
+          OUT_FOLDER: "/C5-Insight/09_coverage/backup"
           # Parquet tổng DSR_visits.parquet: mỗi lượt thay dữ liệu chi nhánh + ngày vừa tải
-          PARQUET_FOLDER: "/C5-Insight/09_coverage_tonghop"
+          PARQUET_FOLDER: "/C5-Insight/09_coverage"
           RUN_MODE: ${{ github.event_name == 'schedule' && 'sang' || github.event_name == 'workflow_run' && 'toi' || github.event.inputs.mode || 'auto' }}
         run: |
           python - <<'PYCODE'
