@@ -11,7 +11,12 @@ on:
 jobs:
   sync_history:
     runs-on: ubuntu-latest
+    # Không dùng chung concurrency với lượt hằng ngày (job này chạy lâu, sẽ làm lượt hằng ngày phải chờ).
+    # Tránh chạy job này vào giờ chạy hằng ngày (tối, 9h, 12h) để 2 bên không ghi cùng 1 file tháng.
     steps:
+      - name: Checkout (lấy scripts/dsr_parquet.py)
+        uses: actions/checkout@v4
+
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
@@ -19,7 +24,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install playwright requests
+          pip install playwright requests pandas pyarrow openpyxl
           playwright install chromium
 
       - name: Run Historical Scraper (With Auto-Restart)
@@ -30,11 +35,16 @@ jobs:
           # Thư viện Documents của SharePoint (giống Ivy_DSR_Yesterday.yml)
           SHAREPOINT_DOMAIN: "88p264.sharepoint.com"
           OUT_FOLDER: "/C5-Insight/09_coverage/backup"
+          # Mỗi ngày tải xong thì gộp vào file tháng 09_coverage/yy_mm.parquet
+          PARQUET_FOLDER: "/C5-Insight/09_coverage"
           DAYS_RANGE: ${{ github.event.inputs.days_back }}
           IVY_PASSWORD: ${{ secrets.pass_word_ivy }}
         run: |
           python - <<'PYCODE'
-          import os, re, time, requests, io
+          import os, re, sys, time, requests, io
+          import pandas as pd
+          sys.path.insert(0, os.path.join(os.environ["GITHUB_WORKSPACE"], "scripts"))
+          from dsr_parquet import convert_xlsx_frames, merge_into, month_file, VISITS_SCHEMA
           from datetime import datetime, timedelta
           from playwright.sync_api import sync_playwright
 
@@ -102,6 +112,26 @@ jobs:
               if os.path.exists(path): os.remove(path)
               return file_name, data
 
+          def write_month_parquet(drive_id, headers, target_dt, frames):
+              # frames: {branch_code: visits_df} của 1 ngày. Thay dữ liệu các chi nhánh đó trong file tháng.
+              if not frames:
+                  return
+              name = month_file(target_dt.date())
+              path = f"{GRAPH_API}/drives/{drive_id}/root:{os.environ['PARQUET_FOLDER']}/{name}:/content"
+              res = requests.get(path, headers=headers)
+              if res.status_code == 404:
+                  existing = None
+              elif res.ok:
+                  existing = res.content
+              else:
+                  print(f"      ❌ Không đọc được {name}, bỏ qua để không ghi đè mất dữ liệu: {res.status_code}")
+                  return
+              keys = {(code, target_dt.date()) for code in frames}
+              data, total = merge_into(existing, pd.concat(list(frames.values()), ignore_index=True), VISITS_SCHEMA, keys)
+              up = requests.put(path + "?@microsoft.graph.conflictBehavior=replace", headers=headers, data=data)
+              if up.ok: print(f"      📦 {name}: {total} dòng")
+              else: print(f"      ❌ Lỗi ghi {name}: {up.text}")
+
           # --- CHƯƠNG TRÌNH CHÍNH VỚI CƠ CHẾ RESTART ---
           try:
               token = get_access_token()
@@ -135,6 +165,7 @@ jobs:
                       page.wait_for_load_state("networkidle")
                       page.get_by_role("link", name=" Reports ").click()
 
+                      day_frames = {}
                       for branch in BRANCHES:
                           try:
                               fname, fcontent = download_report(page, branch, target_dt)
@@ -142,6 +173,10 @@ jobs:
                               up_res = requests.put(upload_url, headers=headers, data=fcontent)
                               if up_res.ok: print(f"      ✅ Upload xong: {fname}")
                               else: print(f"      ❌ Lỗi SharePoint {fname}: {up_res.text}")
+                              try:
+                                  day_frames[branch["code"]] = convert_xlsx_frames(fcontent, branch["code"], target_dt.date())
+                              except Exception as e:
+                                  print(f"      ⚠️ Không chuyển được sang Parquet: {e}")
                               time.sleep(1)
                           except Exception as e:
                               print(f"      ⚠️ Lỗi {branch['code']}: {e}")
@@ -149,6 +184,7 @@ jobs:
                       
                       # Đóng trình duyệt sau khi xong 1 ngày
                       browser.close()
+                      write_month_parquet(drive_id, headers, target_dt, day_frames)
                       print(f"🧹 Đã đóng trình duyệt & dọn dẹp RAM cho ngày tiếp theo.")
 
           except Exception as e:
