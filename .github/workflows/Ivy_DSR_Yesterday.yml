@@ -48,10 +48,10 @@ jobs:
           CLIENT_SECRET: ${{ secrets.CLIENT_SECRET }}
           IVY_PASSWORD: ${{ secrets.pass_word_ivy }}
           # Thư viện Documents của SharePoint (giống Extra_Pivot_SharePoint.yml).
-          # Excel tải về để làm backup; Power BI đọc các file .parquet trong 09_coverage/yy_mm/.
+          # Excel tải về để làm backup; Power BI đọc các file .parquet trong 09_coverage.
           SHAREPOINT_DOMAIN: "88p264.sharepoint.com"
           OUT_FOLDER: "/C5-Insight/09_coverage/backup"
-          # Parquet gộp theo tháng 09_coverage/yy_mm/DSR_yy_mm.parquet: mỗi lượt thay dữ liệu chi nhánh + ngày vừa tải
+          # Parquet gộp theo tháng 09_coverage/yy_mm.parquet: mỗi lượt thay dữ liệu chi nhánh + ngày vừa tải
           PARQUET_FOLDER: "/C5-Insight/09_coverage"
           RUN_MODE: ${{ github.event_name == 'schedule' && 'sang' || github.event_name == 'workflow_run' && 'toi' || github.event.inputs.mode || 'auto' }}
         run: |

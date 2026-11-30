@@ -2,7 +2,7 @@ name: Chuyển DSR Excel cũ sang Parquet
 
 # Chạy tay một lần (hoặc khi cần làm lại): chuyển các file Excel còn nằm ở 09_coverage vào
 # 09_coverage/backup, rồi đọc mọi file CODE_ddmmyy_*.xlsx trong backup,
-# mỗi chi nhánh + ngày lấy file sửa gần nhất, gộp theo tháng vào 09_coverage/yy_mm/DSR_yy_mm.parquet.
+# mỗi chi nhánh + ngày lấy file sửa gần nhất, gộp theo tháng vào 09_coverage/yy_mm.parquet.
 # Để trống ngày = dựng lại mọi tháng.
 on:
   workflow_dispatch:
