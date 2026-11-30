@@ -48,10 +48,10 @@ jobs:
           CLIENT_SECRET: ${{ secrets.CLIENT_SECRET }}
           IVY_PASSWORD: ${{ secrets.pass_word_ivy }}
           # Thư viện Documents của SharePoint (giống Extra_Pivot_SharePoint.yml).
-          # Excel tải về để làm backup; Power BI đọc DSR_visits.parquet ở 09_coverage.
+          # Excel tải về để làm backup; Power BI đọc các file .parquet trong 09_coverage/yy_mm/.
           SHAREPOINT_DOMAIN: "88p264.sharepoint.com"
           OUT_FOLDER: "/C5-Insight/09_coverage/backup"
-          # Parquet tổng DSR_visits.parquet: mỗi lượt thay dữ liệu chi nhánh + ngày vừa tải
+          # Parquet gộp theo tháng 09_coverage/yy_mm/DSR_yy_mm.parquet: mỗi lượt thay dữ liệu chi nhánh + ngày vừa tải
           PARQUET_FOLDER: "/C5-Insight/09_coverage"
           RUN_MODE: ${{ github.event_name == 'schedule' && 'sang' || github.event_name == 'workflow_run' && 'toi' || github.event.inputs.mode || 'auto' }}
         run: |
@@ -60,7 +60,7 @@ jobs:
           from datetime import datetime, timedelta
           from playwright.sync_api import sync_playwright
           sys.path.insert(0, os.path.join(os.environ["GITHUB_WORKSPACE"], "scripts"))
-          from dsr_parquet import convert_xlsx_frames, merge_into, VISITS_SCHEMA
+          from dsr_parquet import convert_xlsx_frames, merge_into, month_file, VISITS_SCHEMA
           import pandas as pd
 
           # 1. Cấu hình chung
@@ -200,7 +200,7 @@ jobs:
               try:
                   v = convert_xlsx_frames(content, branch["code"], target_dt.date())
                   parquet_new.append((branch["code"], v))
-                  print(f"📦 {branch['code']}: {len(v)} dòng cửa hàng sẽ gộp vào Parquet tổng")
+                  print(f"📦 {branch['code']}: {len(v)} dòng cửa hàng sẽ gộp vào Parquet tháng")
               except Exception as e:
                   print(f"⚠️ Không chuyển được sang Parquet ({branch['code']}): {e}")
 
@@ -208,7 +208,7 @@ jobs:
               if not parquet_new:
                   return
               keys = {(code, target_dt.date()) for code, _ in parquet_new}
-              for name, schema, idx in (("DSR_visits.parquet", VISITS_SCHEMA, 1),):
+              for name, schema, idx in ((month_file(target_dt.date()), VISITS_SCHEMA, 1),):
                   path = f"{GRAPH_API}/drives/{drive_id}/root:{PARQUET_FOLDER}/{name}:/content"
                   res = requests.get(path, headers=headers)
                   if res.status_code == 404:

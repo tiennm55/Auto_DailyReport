@@ -4,7 +4,7 @@ File Excel của Ivy có mỗi DSR một sheet, dạng báo cáo (tiêu đề, �
 bảng KPI tóm tắt). Script này lấy phần chi tiết từng cửa hàng: 1 dòng / cửa hàng trong tuyến của DSR
 (cột cố định, dễ gộp nhiều ngày). Các cột "Green Line Offtake" (IGP...) được bỏ qua.
 
-Workflow gộp tất cả vào 1 file tổng DSR_visits.parquet:
+Workflow gộp theo tháng: 09_coverage/yy_mm/DSR_yy_mm.parquet (xem month_file):
 mỗi lượt chạy thay các dòng của chi nhánh + ngày vừa tải bằng dữ liệu mới.
 Chạy tay để thử:      python scripts/dsr_parquet.py FILE.xlsx [OUT_DIR]
 """
@@ -217,6 +217,12 @@ def merge_into(existing_bytes, new_df, schema, replaced_keys):
         df["Date"] = pd.to_datetime(df["Date"]).dt.date
         df = df.sort_values(["Date", "Branch", "SellerCode"], kind="stable")
     return to_parquet_bytes(df, schema), len(df)
+
+
+def month_file(d):
+    """date(2026,11,29) -> "26_11/DSR_26_11.parquet" (thư mục tháng / file gộp tháng)."""
+    ym = d.strftime("%y_%m")
+    return f"{ym}/DSR_{ym}.parquet"
 
 
 def parse_file_name(name):
