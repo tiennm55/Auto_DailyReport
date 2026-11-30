@@ -50,7 +50,7 @@ jobs:
           # Thư viện Documents của SharePoint (giống Extra_Pivot_SharePoint.yml)
           SHAREPOINT_DOMAIN: "88p264.sharepoint.com"
           OUT_FOLDER: "/C5-Insight/09_coverage"
-          # Parquet tổng: mỗi lượt thay dữ liệu chi nhánh + ngày vừa tải trong 2 file này
+          # Parquet tổng DSR_visits.parquet: mỗi lượt thay dữ liệu chi nhánh + ngày vừa tải
           PARQUET_FOLDER: "/C5-Insight/09_coverage_tonghop"
           RUN_MODE: ${{ github.event_name == 'schedule' && 'sang' || github.event_name == 'workflow_run' && 'toi' || github.event.inputs.mode || 'auto' }}
         run: |
@@ -59,7 +59,7 @@ jobs:
           from datetime import datetime, timedelta
           from playwright.sync_api import sync_playwright
           sys.path.insert(0, os.path.join(os.environ["GITHUB_WORKSPACE"], "scripts"))
-          from dsr_parquet import convert_xlsx_frames, merge_into, VISITS_SCHEMA, GREENLINE_SCHEMA
+          from dsr_parquet import convert_xlsx_frames, merge_into, VISITS_SCHEMA
           import pandas as pd
 
           # 1. Cấu hình chung
@@ -192,13 +192,13 @@ jobs:
 
               return file_name, content
 
-          parquet_new = []  # (branch_code, visits_df, greenline_df) của lượt này
+          parquet_new = []  # (branch_code, visits_df) của lượt này
 
           def collect_parquet(branch, content):
               # Lỗi chuyển Parquet không làm hỏng file Excel đã lên.
               try:
-                  v, g = convert_xlsx_frames(content, branch["code"], target_dt.date())
-                  parquet_new.append((branch["code"], v, g))
+                  v = convert_xlsx_frames(content, branch["code"], target_dt.date())
+                  parquet_new.append((branch["code"], v))
                   print(f"📦 {branch['code']}: {len(v)} dòng cửa hàng sẽ gộp vào Parquet tổng")
               except Exception as e:
                   print(f"⚠️ Không chuyển được sang Parquet ({branch['code']}): {e}")
@@ -206,9 +206,8 @@ jobs:
           def write_parquet_totals(drive_id, headers):
               if not parquet_new:
                   return
-              keys = {(code, target_dt.date()) for code, _, _ in parquet_new}
-              for name, schema, idx in (("DSR_visits.parquet", VISITS_SCHEMA, 1),
-                                        ("DSR_greenline.parquet", GREENLINE_SCHEMA, 2)):
+              keys = {(code, target_dt.date()) for code, _ in parquet_new}
+              for name, schema, idx in (("DSR_visits.parquet", VISITS_SCHEMA, 1),):
                   path = f"{GRAPH_API}/drives/{drive_id}/root:{PARQUET_FOLDER}/{name}:/content"
                   res = requests.get(path, headers=headers)
                   if res.status_code == 404:

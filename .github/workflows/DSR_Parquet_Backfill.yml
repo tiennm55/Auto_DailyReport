@@ -1,8 +1,8 @@
 name: Chuyển DSR Excel cũ sang Parquet
 
 # Chạy tay một lần (hoặc khi cần làm lại): đọc mọi file CODE_ddmmyy_*.xlsx trong 09_coverage,
-# mỗi chi nhánh + ngày lấy file sửa gần nhất, gộp tất cả vào 2 file Parquet tổng
-# (DSR_visits.parquet, DSR_greenline.parquet). Để trống ngày = dựng lại toàn bộ 2 file.
+# mỗi chi nhánh + ngày lấy file sửa gần nhất, gộp tất cả vào file Parquet tổng
+# DSR_visits.parquet. Để trống ngày = dựng lại toàn bộ file.
 on:
   workflow_dispatch:
     inputs:
@@ -40,7 +40,7 @@ jobs:
           import os, sys, requests
           from datetime import datetime
           sys.path.insert(0, os.path.join(os.environ["GITHUB_WORKSPACE"], "scripts"))
-          from dsr_parquet import convert_xlsx_frames, parse_file_name, merge_into, VISITS_SCHEMA, GREENLINE_SCHEMA
+          from dsr_parquet import convert_xlsx_frames, parse_file_name, merge_into, VISITS_SCHEMA
           import pandas as pd
 
           GRAPH_API = "https://graph.microsoft.com/v1.0"
@@ -74,20 +74,19 @@ jobs:
               url = body.get("@odata.nextLink")
 
           print(f"🔎 {len(latest)} cặp chi nhánh + ngày cần chuyển")
-          visits, greens, keys = [], [], set()
+          visits, keys = [], set()
           fail = 0
           for (branch, d), it in sorted(latest.items(), key=lambda kv: (kv[0][1], kv[0][0])):
               try:
                   content = requests.get(f"{GRAPH_API}/drives/{drive_id}/items/{it['id']}/content", headers=headers).content
-                  v, g = convert_xlsx_frames(content, branch, d)
-                  visits.append(v); greens.append(g); keys.add((branch, d))
+                  v = convert_xlsx_frames(content, branch, d)
+                  visits.append(v); keys.add((branch, d))
                   print(f"✅ {it['name']}: {len(v)} dòng")
               except Exception as e:
                   print(f"❌ {it['name']}: {e}")
                   fail += 1
 
-          for name, schema, frames in (("DSR_visits.parquet", VISITS_SCHEMA, visits),
-                                       ("DSR_greenline.parquet", GREENLINE_SCHEMA, greens)):
+          for name, schema, frames in (("DSR_visits.parquet", VISITS_SCHEMA, visits),):
               path = f"{GRAPH_API}/drives/{drive_id}/root:{os.environ['PARQUET_FOLDER']}/{name}:/content"
               existing = None
               if from_date:
