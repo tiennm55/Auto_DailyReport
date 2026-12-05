@@ -1,9 +1,7 @@
 name: Chuyển DSR Excel cũ sang Parquet
 
-# Chạy tay một lần (hoặc khi cần làm lại): chuyển các file Excel còn nằm ở 09_coverage vào
-# 09_coverage/backup, rồi đọc mọi file CODE_ddmmyy_*.xlsx trong backup,
-# mỗi chi nhánh + ngày lấy file sửa gần nhất, gộp theo tháng vào 09_coverage/yy_mm.parquet.
-# Để trống ngày = dựng lại mọi tháng.
+# Chạy tay một lần (hoặc khi cần làm lại): đọc mọi file CODE_ddmmyy_*.xlsx trong 09_coverage,
+# mỗi chi nhánh + ngày lấy file sửa gần nhất, chuyển sang Parquet và ghi đè vào thư mục Parquet.
 on:
   workflow_dispatch:
     inputs:
@@ -15,9 +13,6 @@ on:
 jobs:
   backfill:
     runs-on: ubuntu-latest
-    concurrency:
-      group: dsr-parquet
-      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
 
@@ -33,17 +28,16 @@ jobs:
           CLIENT_ID: ${{ secrets.CLIENT_ID }}
           CLIENT_SECRET: ${{ secrets.CLIENT_SECRET }}
           SHAREPOINT_DOMAIN: "88p264.sharepoint.com"
-          OUT_FOLDER: "/C5-Insight/09_coverage/backup"
-          PARQUET_FOLDER: "/C5-Insight/09_coverage"
-          OLD_FOLDER: "/C5-Insight/09_coverage"
+          OUT_FOLDER: "/C5-Insight/09_coverage"
+          OUT_PARQUET_FOLDER: "/C5-Insight/09_coverage_parquet"
+          OUT_GREENLINE_FOLDER: "/C5-Insight/09_coverage_greenline_parquet"
           FROM_DATE: ${{ github.event.inputs.from_date }}
         run: |
           python - <<'PYCODE'
           import os, sys, requests
           from datetime import datetime
           sys.path.insert(0, os.path.join(os.environ["GITHUB_WORKSPACE"], "scripts"))
-          from dsr_parquet import convert_xlsx_frames, parse_file_name, merge_into, month_file, VISITS_SCHEMA
-          import pandas as pd
+          from dsr_parquet import convert_xlsx_bytes, parse_file_name
 
           GRAPH_API = "https://graph.microsoft.com/v1.0"
           tok = requests.post(
@@ -54,43 +48,6 @@ jobs:
           headers = {"Authorization": f"Bearer {tok}"}
           site = requests.get(f"{GRAPH_API}/sites/{os.environ['SHAREPOINT_DOMAIN']}", headers=headers).json()
           drive_id = requests.get(f"{GRAPH_API}/sites/{site['id']}/drive", headers=headers).json()["id"]
-
-          def list_children(folder):
-              url = (f"{GRAPH_API}/drives/{drive_id}/root:{requests.utils.quote(folder)}:/children"
-                     "?$select=id,name,lastModifiedDateTime,file&$top=999")
-              items = []
-              while url:
-                  res = requests.get(url, headers=headers)
-                  if res.status_code == 404:
-                      return []
-                  res.raise_for_status()
-                  body = res.json()
-                  items.extend(body.get("value", []))
-                  url = body.get("@odata.nextLink")
-              return items
-
-          # 1. Chuyển Excel cũ ở 09_coverage vào 09_coverage/backup (chỉ di chuyển, không xoá)
-          backup = os.environ["OUT_FOLDER"]
-          parent_path, _, backup_name = backup.rpartition("/")
-          old_xlsx = [it for it in list_children(os.environ["OLD_FOLDER"])
-                      if "file" in it and it["name"].lower().endswith(".xlsx")]
-          if old_xlsx:
-              res = requests.get(f"{GRAPH_API}/drives/{drive_id}/root:{requests.utils.quote(backup)}", headers=headers)
-              if res.status_code == 404:
-                  parent = requests.get(f"{GRAPH_API}/drives/{drive_id}/root:{requests.utils.quote(parent_path)}", headers=headers).json()
-                  res = requests.post(f"{GRAPH_API}/drives/{drive_id}/items/{parent['id']}/children", headers=headers,
-                                      json={"name": backup_name, "folder": {}, "@microsoft.graph.conflictBehavior": "fail"})
-              res.raise_for_status()
-              backup_id = res.json()["id"]
-              moved = 0
-              for it in old_xlsx:
-                  r = requests.patch(f"{GRAPH_API}/drives/{drive_id}/items/{it['id']}?@microsoft.graph.conflictBehavior=replace",
-                                     headers=headers, json={"parentReference": {"id": backup_id}})
-                  if r.ok:
-                      moved += 1
-                  else:
-                      print(f"⚠️ Không chuyển được {it['name']}: {r.status_code} {r.text[:200]}")
-              print(f"📁 Đã chuyển {moved}/{len(old_xlsx)} file Excel vào {backup}")
 
           from_date = None
           if os.environ.get("FROM_DATE", "").strip():
@@ -113,41 +70,23 @@ jobs:
               url = body.get("@odata.nextLink")
 
           print(f"🔎 {len(latest)} cặp chi nhánh + ngày cần chuyển")
-          visits, keys, keys_order = [], set(), []
-          fail = 0
+          ok = fail = 0
           for (branch, d), it in sorted(latest.items(), key=lambda kv: (kv[0][1], kv[0][0])):
               try:
                   content = requests.get(f"{GRAPH_API}/drives/{drive_id}/items/{it['id']}/content", headers=headers).content
-                  v = convert_xlsx_frames(content, branch, d)
-                  visits.append(v); keys.add((branch, d)); keys_order.append((branch, d))
-                  print(f"✅ {it['name']}: {len(v)} dòng")
+                  visits_pq, green_pq, n = convert_xlsx_bytes(content, branch, d)
+                  stem = f"{branch}_{d.strftime('%d%m%y')}"
+                  for folder, name, data in ((os.environ["OUT_PARQUET_FOLDER"], f"{stem}.parquet", visits_pq),
+                                             (os.environ["OUT_GREENLINE_FOLDER"], f"{stem}_greenline.parquet", green_pq)):
+                      res = requests.put(f"{GRAPH_API}/drives/{drive_id}/root:{folder}/{name}:/content"
+                                         "?@microsoft.graph.conflictBehavior=replace", headers=headers, data=data)
+                      res.raise_for_status()
+                  print(f"✅ {it['name']} -> {stem}.parquet ({n} dòng)")
+                  ok += 1
               except Exception as e:
                   print(f"❌ {it['name']}: {e}")
                   fail += 1
-
-          # Gộp theo tháng: mỗi tháng 1 file
-          months = {}
-          for v, key in zip(visits, keys_order):
-              months.setdefault(month_file(key[1]), ([], set()))
-              months[month_file(key[1])][0].append(v)
-              months[month_file(key[1])][1].add(key)
-          for name, (frames, mkeys) in sorted(months.items()):
-              path = f"{GRAPH_API}/drives/{drive_id}/root:{os.environ['PARQUET_FOLDER']}/{name}:/content"
-              existing = None
-              if from_date:
-                  # Chỉ làm lại từ from_date: giữ phần cũ trước ngày đó trong tháng
-                  res = requests.get(path, headers=headers)
-                  if res.ok:
-                      existing = res.content
-                  elif res.status_code != 404:
-                      print(f"❌ Không đọc được {name}: {res.status_code}")
-                      sys.exit(1)
-              data, total = merge_into(existing, pd.concat(frames, ignore_index=True), VISITS_SCHEMA, mkeys)
-              up = requests.put(path + "?@microsoft.graph.conflictBehavior=replace", headers=headers, data=data)
-              up.raise_for_status()
-              print(f"📤 {name}: {total} dòng, {len(data)/1024:.0f} KB")
-
-          print(f"🏁 Xong: {len(keys)} file thành công, {fail} lỗi")
+          print(f"🏁 Xong: {ok} thành công, {fail} lỗi")
           if fail:
               sys.exit(1)
           PYCODE
