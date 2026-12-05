@@ -1,0 +1,66 @@
+name: Hoàn tác 09_coverage (đưa Excel về, cất Parquet)
+
+# Chạy tay một lần sau khi hoàn tác thay đổi Parquet:
+# - chuyển các file .xlsx trong 09_coverage/backup về lại 09_coverage
+# - chuyển các file .parquet trong 09_coverage sang /C5-Insight/09_coverage_parquet_cu (không xoá)
+on:
+  workflow_dispatch:
+
+jobs:
+  undo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install requests
+      - env:
+          TENANT_ID: ${{ secrets.TENANT_ID }}
+          CLIENT_ID: ${{ secrets.CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CLIENT_SECRET }}
+        run: |
+          python - <<'PYCODE'
+          import os, requests
+          G = "https://graph.microsoft.com/v1.0"
+          tok = requests.post(f"https://login.microsoftonline.com/{os.environ['TENANT_ID']}/oauth2/v2.0/token",
+              data={"grant_type": "client_credentials", "client_id": os.environ["CLIENT_ID"],
+                    "client_secret": os.environ["CLIENT_SECRET"], "scope": "https://graph.microsoft.com/.default"}).json()["access_token"]
+          H = {"Authorization": f"Bearer {tok}"}
+          site = requests.get(f"{G}/sites/88p264.sharepoint.com", headers=H).json()
+          drive = requests.get(f"{G}/sites/{site['id']}/drive", headers=H).json()["id"]
+
+          def item(path):
+              r = requests.get(f"{G}/drives/{drive}/root:{requests.utils.quote(path)}", headers=H)
+              return r.json() if r.ok else None
+
+          def children(path):
+              url = f"{G}/drives/{drive}/root:{requests.utils.quote(path)}:/children?$select=id,name,file&$top=999"
+              out = []
+              while url:
+                  r = requests.get(url, headers=H)
+                  if r.status_code == 404:
+                      return []
+                  r.raise_for_status()
+                  b = r.json(); out += b.get("value", []); url = b.get("@odata.nextLink")
+              return out
+
+          def move(it, parent_id):
+              r = requests.patch(f"{G}/drives/{drive}/items/{it['id']}?@microsoft.graph.conflictBehavior=replace",
+                                 headers=H, json={"parentReference": {"id": parent_id}})
+              return r.ok
+
+          cov = item("/C5-Insight/09_coverage")
+          n = sum(move(it, cov["id"]) for it in children("/C5-Insight/09_coverage/backup")
+                  if "file" in it and it["name"].lower().endswith(".xlsx"))
+          print(f"📁 Đã đưa {n} file Excel từ backup về 09_coverage")
+
+          pq = [it for it in children("/C5-Insight/09_coverage") if "file" in it and it["name"].lower().endswith(".parquet")]
+          if pq:
+              dst = item("/C5-Insight/09_coverage_parquet_cu")
+              if dst is None:
+                  root = item("/C5-Insight")
+                  dst = requests.post(f"{G}/drives/{drive}/items/{root['id']}/children", headers=H,
+                                      json={"name": "09_coverage_parquet_cu", "folder": {}}).json()
+              m = sum(move(it, dst["id"]) for it in pq)
+              print(f"📦 Đã cất {m} file Parquet sang /C5-Insight/09_coverage_parquet_cu")
+          PYCODE

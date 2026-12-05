@@ -29,7 +29,7 @@ jobs:
           CLIENT_SECRET: ${{ secrets.CLIENT_SECRET }}
           # Thư viện Documents của SharePoint (giống Ivy_DSR_Yesterday.yml)
           SHAREPOINT_DOMAIN: "88p264.sharepoint.com"
-          OUT_FOLDER: "/C5-Insight/09_coverage/backup"
+          OUT_FOLDER: "/C5-Insight/09_coverage"
           DAYS_RANGE: ${{ github.event.inputs.days_back }}
           IVY_PASSWORD: ${{ secrets.pass_word_ivy }}
         run: |
