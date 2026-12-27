@@ -5,8 +5,6 @@ on:
   # Cron dưới đây chỉ là lượt dự phòng (GitHub hay trễ); chạy 2 lần cũng không sao vì file được ghi đè.
   schedule:
     - cron: '15 12 * * *'   # 19:15 VN
-  push:   # TẠM để chạy thử trên nhánh, gỡ trước khi merge
-    branches: [claude/project-thread-hr5ykt]
   workflow_dispatch:
     inputs:
       from_date:
