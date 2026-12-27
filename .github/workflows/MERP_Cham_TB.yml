@@ -1,10 +1,11 @@
 name: BÁO CÁO CHẤM TRƯNG BÀY DSR (MERP) 19H
 
 on:
-  # Chạy ngay sau khi "Xử lý pivot ngày ở Share Point" (Extra_Pivot_SharePoint.yml) xong, giống lượt tối của Ivy.
+  # Chạy CÙNG LÚC với "Xử lý pivot ngày ở Share Point" (Extra_Pivot_SharePoint.yml): bắt đầu ngay khi luồng pivot
+  # được gọi, cả hai mất khoảng 1 phút nên file chấm TB có kịp trước khi Power BI refresh.
   workflow_run:
     workflows: ["Xử lý pivot ngày ở Share Point"]
-    types: [completed]
+    types: [requested]
   # Lượt dự phòng đúng 19:00 VN: flow Power Automate "Chạy báo cáo chấm TB DSR 19h" gọi workflow_dispatch
   # (phòng khi hôm đó luồng pivot không chạy). Chạy 2 lần cũng không sao vì file được ghi đè.
   workflow_dispatch:
@@ -20,7 +21,6 @@ on:
 
 jobs:
   cham_tb:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-latest
     concurrency:
       group: merp-cham-tb
