@@ -33,7 +33,9 @@ LOGIN_BTN = 'xpath=//input[@name="btnLogin"]/ancestor::div[contains(@class,"dxbB
 
 
 def vn_today():
-    return (datetime.utcnow() + timedelta(hours=7)).date()
+    now = datetime.utcnow() + timedelta(hours=7)
+    # Luồng pivot xong trễ qua nửa đêm thì vẫn tính là ngày hôm trước
+    return (now - timedelta(days=1)).date() if now.hour < 3 else now.date()
 
 
 def ranges_to_fetch():

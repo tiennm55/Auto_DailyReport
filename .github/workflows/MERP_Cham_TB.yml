@@ -1,10 +1,12 @@
 name: BÁO CÁO CHẤM TRƯNG BÀY DSR (MERP) 19H
 
 on:
-  # Đúng 19:00 VN: Power Automate (Recurrence 19:00) gọi workflow_dispatch, giống lượt sáng của Ivy.
-  # Cron dưới đây chỉ là lượt dự phòng (GitHub hay trễ); chạy 2 lần cũng không sao vì file được ghi đè.
-  schedule:
-    - cron: '15 12 * * *'   # 19:15 VN
+  # Chạy ngay sau khi "Xử lý pivot ngày ở Share Point" (Extra_Pivot_SharePoint.yml) xong, giống lượt tối của Ivy.
+  workflow_run:
+    workflows: ["Xử lý pivot ngày ở Share Point"]
+    types: [completed]
+  # Lượt dự phòng đúng 19:00 VN: flow Power Automate "Chạy báo cáo chấm TB DSR 19h" gọi workflow_dispatch
+  # (phòng khi hôm đó luồng pivot không chạy). Chạy 2 lần cũng không sao vì file được ghi đè.
   workflow_dispatch:
     inputs:
       from_date:
@@ -18,6 +20,7 @@ on:
 
 jobs:
   cham_tb:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-latest
     concurrency:
       group: merp-cham-tb
