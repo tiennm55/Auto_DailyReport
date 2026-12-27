@@ -1,0 +1,12 @@
+name: Thử kết nối MERP (tạm)
+on:
+  push:
+    branches: [claude/project-thread-hr5ykt]
+    paths: ['.github/workflows/MERP_Connectivity_Test.yml']
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          curl -s -o /dev/null -w "HTTPS %{http_code} in %{time_total}s\n" --max-time 30 https://tuanviet.com.vn:68/login || echo "HTTPS fail"
+          curl -s --max-time 30 https://tuanviet.com.vn:68/login | grep -o '<title>[^<]*' || true
