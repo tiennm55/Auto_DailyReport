@@ -1,0 +1,48 @@
+name: BÁO CÁO CHẤM TRƯNG BÀY DSR (MERP) 19H
+
+on:
+  # Đúng 19:00 VN: Power Automate (Recurrence 19:00) gọi workflow_dispatch, giống lượt sáng của Ivy.
+  # Cron dưới đây chỉ là lượt dự phòng (GitHub hay trễ); chạy 2 lần cũng không sao vì file được ghi đè.
+  schedule:
+    - cron: '15 12 * * *'   # 19:15 VN
+  workflow_dispatch:
+    inputs:
+      from_date:
+        description: 'Từ ngày yyyy-mm-dd (để trống = ngày 1 tháng này)'
+        required: false
+        default: ''
+      to_date:
+        description: 'Đến ngày yyyy-mm-dd (để trống = hôm nay)'
+        required: false
+        default: ''
+
+jobs:
+  cham_tb:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: merp-cham-tb
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install playwright requests
+          playwright install --with-deps chromium
+
+      - name: Tải báo cáo tracking chụp trưng bày → SharePoint 16_dsr_cham_tb
+        env:
+          TENANT_ID: ${{ secrets.TENANT_ID }}
+          CLIENT_ID: ${{ secrets.CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CLIENT_SECRET }}
+          MERP_USER: ${{ secrets.MERP_USER }}
+          MERP_PASSWORD: ${{ secrets.MERP_PASSWORD }}
+          SHAREPOINT_DOMAIN: "88p264.sharepoint.com"
+          OUT_FOLDER: "/C5-Insight/16_dsr_cham_tb"
+          FROM_DATE: ${{ github.event.inputs.from_date }}
+          TO_DATE: ${{ github.event.inputs.to_date }}
+        run: python scripts/merp_cham_tb.py
