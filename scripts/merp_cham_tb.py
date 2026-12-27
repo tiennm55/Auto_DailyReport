@@ -27,7 +27,9 @@ TO_DATE = os.environ.get("TO_DATE", "").strip()
 
 POPUP = "ASPxPopupControl1_ASPxCallbackPanel1"
 SELECT_ALL = f"#{POPUP}_GridPopupData_DXSelAllBtn0"
-OK_BTN = 'input[name="ASPxPopupControl1$ASPxCallbackPanel1$Submit"]'
+# Nút DevExpress: ô <input> thật bị ẩn, phải bấm vào khung <div> bao ngoài
+OK_BTN = f"#{POPUP}_Submit_CD"
+LOGIN_BTN = 'xpath=//input[@name="btnLogin"]/ancestor::div[contains(@class,"dxbButton")][1]'
 
 
 def vn_today():
@@ -127,7 +129,7 @@ def main():
         page.goto(f"{BASE}/login")
         page.fill("#txtUserID_I", MERP_USER)
         page.fill("#txtPassword_I", MERP_PASSWORD)
-        page.click('input[name="btnLogin"]')
+        page.click(LOGIN_BTN)
         page.wait_for_load_state("networkidle")
         if "/login" in page.url.lower():
             sys.exit("❌ Đăng nhập MERP không được, kiểm tra secret MERP_USER / MERP_PASSWORD")
