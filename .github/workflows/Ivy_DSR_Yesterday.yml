@@ -1,10 +1,11 @@
 name: BÁO CÁO BAO TRÙM HẰNG NGÀY 3 CHI NHÁNH
 
 on:
-  # Lượt tối: chạy sau khi "Xử lý pivot ngày ở Share Point" (Extra_Pivot_SharePoint.yml) hoàn tất, lấy ngày hôm nay.
+  # Lượt tối: chạy CÙNG LÚC với "Xử lý pivot ngày ở Share Point" (Extra_Pivot_SharePoint.yml), lấy ngày hôm nay.
+  # Power Automate đợi 5 phút sau khi gọi pivot mới refresh Power BI, nên luồng này phải xong trong khoảng đó.
   workflow_run:
     workflows: ["Xử lý pivot ngày ở Share Point"]
-    types: [completed]
+    types: [requested]
   # Lượt sáng: Power Automate gọi workflow_dispatch lúc 09:00 và 12:00 VN với mode = sang
   # (không dùng cron của GitHub vì thường bị trễ vài tiếng). Lượt 12:00 lấy lại ngày hôm qua
   # cho đủ dữ liệu của DSR ra thị trường muộn (máy chỉ đồng bộ khi DSR bắt đầu ngày mới),
